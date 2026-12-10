@@ -1,0 +1,98 @@
+An AI-driven UAV swarm architecture using a Swarm Ad-Hoc Network (SWANET / FANET) protocol enables resilient, autonomous flood rescue operations while actively detecting and blocking cyber attacks in infrastructure-damaged zones. 
+
+(Note: "swanr" refers to SWANET—Swarm Ad-Hoc Network—or swarm routing protocols within Flying Ad-Hoc Networks).
+When severe flooding destroys ground cellular towers and power grids, decentralized drone swarms act as self-healing aerial communication relays and reconnaissance units. Because these networks operate over open wireless channels without fixed infrastructure, integrating lightweight AI security directly into the swarm protocol is critical to prevent rogue nodes from hijacking rescue missions. [1, 2, 3, 4]
+1. System Architecture in Flooded Environments
+Decentralized Mesh Topology (SWANET / FANET). Drones establish a peer-to-peer aerial mesh network that dynamically adapts as UAVs move, run low on battery, or enter turbulent weather. [1, 2]
+Multi-Tier Relay Integration. Low-altitude UAVs gather optical/thermal imagery of stranded victims and collect data from surviving ground IoT water-level sensors. High-altitude UAVs or High-Altitude Platforms (HAPs) ferry this data to distant emergency command centers using Delay-Tolerant Networking (DTN). [1, 2]
+Multi-Metric Swarm Routing. Routing protocols select paths based on link survival time, trajectory similarity, residual battery energy, and packet urgency (e.g., prioritizing SOS coordinates over routine telemetry). [1, 2]
+2. Threat Landscape in Disaster UAV Networks
+Open wireless swarm networks face severe security vulnerabilities during crisis deployments:
+Routing & Network Attacks. Malicious nodes launch Blackhole or Grayhole attacks (dropping critical rescue packets), Wormhole attacks (tunneling traffic to disrupt topology maps), and Sybil attacks (forging multiple drone identities to manipulate swarm consensus). [1]
+Signal & Navigation Spoofing. Attackers use GPS spoofing to lure rescue drones off course into floodwaters, or RF jamming to sever links between the swarm and Ground Control Stations (GCS). [1, 2]
+Data Poisoning & Hijacking. Man-in-the-Middle (MITM) attacks inject false sensor telemetry or altered victim coordinates to misdirect emergency responders. [1]
+3. AI-Powered Malicious Threat Blocking Mechanism
+Because drones have strict battery and compute limits, heavy traditional encryption often causes unacceptable latency. Instead, edge-AI models embedded on each UAV inspect network behavior in real time: [1]
+Behavioral Anomaly Detection (IDS). Lightweight machine learning models (such as Isolation Forests, Autoencoders, or Graph Neural Networks) monitor packet forwarding rates, hop counts, signal-to-noise ratios (SNR), and flight trajectory consistency.
+Dynamic Trust Scoring. Using Multi-Agent Reinforcement Learning (MARL), each UAV maintains a real-time trust score for neighboring nodes. If a node exhibits packet-dropping behavior or impossible GPS jumps, its trust score drops below a dynamic threshold.
+Autonomous Isolation & Rerouting. Once a node is flagged as malicious, the SWANET routing layer immediately blacklists its MAC/cryptographic ID, broadcasts an alert across the swarm, and recalculates routing tables to bypass the compromised drone without interrupting active rescue streams. [1, 2, 3, 4]
+Security Layer
+Threat Targeted
+AI / Protocol Countermeasure
+Physical / Link Layer
+RF Jamming, GPS Spoofing
+Cross-checking GPS coordinates with onboard IMU/visual odometry; AI-driven frequency hopping.
+Network / Routing Layer
+Blackhole, Wormhole, Sybil Attacks
+Trust-based multi-metric routing; Graph Neural Network (GNN) anomaly detection.
+Application / Data Layer
+MITM, Telemetry Tampering
+Lightweight symmetric encryption, digital watermarking, and distributed ledger/blockchain verification.
+
+
+
+
+
+Using :network simulation such as NS-3, OMNeT++, or MATLAB etc…..
+
+Better to choose python for your programming…….
+ Work to be done  ::
+
+Phase 1: System Modeling & Disaster Scenario Design
+Before writing code, define the physical boundaries, environmental constraints, and communication architecture of the flooded region.
+Define the Flood Topology: Model a disaster zone (e.g., 2 km × 2 km) where ground cellular infrastructure is destroyed. Place static ground nodes (stranded victim beacons, surviving water-level IoT sensors) and dynamic aerial nodes (20–50 UAVs).
+Select Mobility Models: Assign realistic flight patterns—such as Random Waypoint or Pheromone-based Search Mobility for scouting drones, and Stationary/Hovering models for high-altitude relay drones.
+Establish Traffic Profiles: Define data streams with varying priority levels:
+High Priority: Victim GPS coordinates, SOS alerts, and control commands.
+Medium/Low Priority: Optical/thermal video feeds and routine battery telemetry.
+Phase 2: SWANET / FANET Routing Protocol Implementation
+Implement the baseline swarm networking layer in a network simulator (such as NS-3, OMNeT++, or MATLAB) so drones can form a self-healing mesh network.
+Configure Baseline Routing: Implement a reactive or hybrid Ad-Hoc routing protocol suited for high-mobility UAVs (e.g., AODV, OLSR, or GPSR).
+Add Swarm-Aware Metrics (SWANET Enhancements): Modify the routing cost function to evaluate node health rather than just hop count:
+\(\text{Link\ Cost}=w_{1}\left(\frac{1}{\text{Residual\ Energy}}\right)+w_{2}\left(\frac{1}{\text{Link\ Expiration\ Time}}\right)+w_{3}(\text{Queue\ Delay})\)
+Validate Baseline Performance: Run a clean simulation (0% attackers) to record benchmark metrics: Packet Delivery Ratio (PDR), End-to-End Delay, and Routing Overhead.
+Phase 3: Cyberattack Injection & Dataset Generation
+Introduce rogue UAVs into the swarm to simulate active cyberattacks during the flood rescue mission and capture network behavior.
+Inject Specific Threats: Configure 10% to 30% of the swarm nodes to execute malicious behaviors:
+Blackhole / Grayhole: Silently drop 100% (or a random fraction) of intercepted rescue packets.
+Sybil Attack: Broadcast multiple fake UAV IDs to corrupt neighbor tables.
+GPS Spoofing / Trajectory Manipulation: Broadcast falsified coordinates to disrupt geographic routing.
+Extract Telemetry Features: Log packet-level and flow-level features over sliding time windows (e.g., every 1–2 seconds):
+Network Features: Packet Forwarding Ratio (PFR), Packet Drop Rate, Route Request (RREQ) frequency, Control Overhead.
+Physical/Kinematic Features: Received Signal Strength Indicator (RSSI), Signal-to-Noise Ratio (SNR), and velocity/position delta consistency.
+Label & Balance the Dataset: Tag each time window as Normal or Malicious (Attack Type) and apply balancing techniques (like SMOTE) if attack samples are sparse.
+Phase 4: Lightweight Edge-AI Model Development
+Train a machine learning model capable of running on resource-constrained UAV companion computers (e.g., Raspberry Pi, NVIDIA Jetson Nano) with minimal latency and battery drain.
+Select Model Architecture:
+Tabular/Flow Data: Random Forest, XGBoost, or Isolation Forest (ultra-fast inference, low memory).
+Graph/Topology Data: Graph Neural Networks (GNN) or 1D-CNN / LSTM (captures spatial-temporal swarm behavior).
+Train & Quantize: Train the model offline on the Phase 3 dataset. Apply post-training quantization (converting weights from FP32 to INT8) so inference takes < 5 milliseconds per decision cycle.
+Evaluate AI Metrics: Verify high Precision, Recall, and F1-Score, paying special attention to minimizing False Positives (accidentally blocking a healthy rescue drone).
+Phase 5: Closed-Loop Threat Blocking & Trust Integration
+Connect the trained AI model back into the SWANET routing layer to automate real-time defense.
+Dynamic Trust Score Calculation: Maintain a continuous trust score \(T_i \in [0, 1]\) for every neighboring drone i. When the AI flags anomalous behavior, decrement \(T_{i}\) exponentially:
+\(T_{i}(t)=\alpha T_{i}(t-1)-\beta P_{\text{malicious}}\)
+Quarantine & Blacklisting: Once \(T_{i}\) falls below a critical threshold (e.g., \(T_{\text{thresh}} = 0.4\)):
+Drop all incoming packets from Node i.
+Broadcast a cryptographically signed Malicious Node Alert to neighboring UAVs.
+Trigger immediate Route Repair to bypass the compromised UAV.
+Phase 6: Comparative Evaluation & Stress Testing
+Benchmark your AI-secured SWANET protocol against standard unsecured protocols (e.g., standard AODV/OLSR) under identical flood attack scenarios.
+Evaluation Metric
+Target Outcome (Secured vs. Unsecured)
+Packet Delivery Ratio (PDR)
+Maintains >85–90% delivery of victim SOS packets even with 25% malicious drones.
+Threat Detection Time
+Identifies and isolates rogue drones within 1–3 seconds of attack onset.
+End-to-End Latency
+Keeps rescue telemetry delay low despite active rerouting around blocked nodes.
+Energy Consumption
+Demonstrates <5–8% additional battery overhead from onboard AI inference.
+
+
+Summary Progress Checklist
+Milestone 1: Flood mobility map + clean baseline simulation running.
+Milestone 2: Malicious attack scripts executing + labeled CSV dataset exported.
+Milestone 3: AI classifier achieving >95% F1-score with low inference latency.
+Milestone 4: Real-time trust-based blocking integrated into routing tables.
+Milestone 5: Performance graphs generated comparing PDR, throughput, and energy before vs. after AI blocking.
