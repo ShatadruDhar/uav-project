@@ -21,15 +21,17 @@ from .trust import TrustManager
 
 class World:
     def __init__(self, scfg: ScenarioConfig, acfg: AttackConfig,
-                 tcfg: TrustConfig, ai_model=None, log=print):
+                 tcfg: TrustConfig, ai_model=None,
+                 routing_mode: str = "swanet", log=print):
         self.cfg = scfg
         self.acfg = acfg
         self.tcfg = tcfg
         self.ai_model = ai_model
+        self.routing_mode = routing_mode
         self.log = log
         self.rng = np.random.default_rng(scfg.seed)
         self.channel = Channel(scfg)
-        self.router = Router(scfg)
+        self.router = Router(scfg, mode=routing_mode)
         self.attacks = AttackEngine(acfg, self.rng)
         self.trust = TrustManager(tcfg, 10_000)
         self.traffic = TrafficGenerator(scfg, self.rng)
@@ -131,7 +133,11 @@ class World:
                 # quarantined peers are excluded -> route repair
                 if self.tcfg.enabled and self.trust.is_quarantined(j):
                     continue
-                trust = self.trust.trust_of(j) if self.tcfg.enabled else 1.0
+                # trust: blend coordinator score with this node's own
+                # per-drone table so each UAV acts on its own evidence
+                coord_trust = self.trust.trust_of(j) if self.tcfg.enabled else 1.0
+                local_trust = a.trust_table.get(j) if self.tcfg.enabled else 1.0
+                trust = 0.6 * coord_trust + 0.4 * local_trust
                 a.neighbors[j] = NeighborEntry(
                     j, d, b.claimed_pos, rssi, snr, adv_let, adv_energy, trust)
 
@@ -283,6 +289,20 @@ class World:
             direct = row["drop_rate"]
             before = self.trust.is_quarantined(node_id)
             self.trust.update(node_id, float(p), direct, now)
+            # each aerial node updates its own trust table based on what
+            # it personally observed this window (drop_rate = direct evidence)
+            reporter = self.nodes.get(node_id)
+            if reporter and self.tcfg.enabled:
+                for nb_id in list(reporter.neighbors):
+                    nb_node = self.nodes.get(nb_id)
+                    if nb_node is None:
+                        continue
+                    # direct: fraction of packets we sent TO nb that it dropped
+                    # (approximated per-window via nb's drop stats)
+                    nb_drop = nb_node.total_dropped / max(nb_node.total_rx + 1, 1)
+                    if nb_drop > 0.3:
+                        reporter.trust_table.set(
+                            nb_id, max(0.0, reporter.trust_table.get(nb_id) - 0.15))
             now_q = self.trust.is_quarantined(node_id)
             if now_q and not before:
                 node = self.nodes.get(node_id)
@@ -293,8 +313,11 @@ class World:
                 else:
                     self.quarantine_wrong += 1
                 self.flag_times[node_id] = (now, correct)
-                # signed alert + route repair: only invalidate routes
-                # that traverse the flagged node (no global RREQ storm)
+                # HMAC-signed Malicious Node Alert → verified by every peer
+                aerial_peers = [n for n in self.nodes.values()
+                                if n.kind in ("scout", "relay") and n.id != node_id]
+                self.trust.issue_alert(node_id, node_id, now, aerial_peers)
+                # selective route repair: only paths through this node
                 self.router.routes = {
                     k: v for k, v in self.router.routes.items()
                     if node_id not in v[1]}
@@ -325,6 +348,11 @@ class World:
                     n.claimed_pos = n.pos.copy()
                 else:
                     n.step_kinematics(cfg.dt)
+                    # accumulate trajectory trace (Milestone 1 mobility map)
+                    if not hasattr(n, "_trace"):
+                        n._trace = []
+                    if step % 10 == 0:               # sample every 10 steps
+                        n._trace.append((n.pos[0], n.pos[1]))
                 # sybil rogues must broadcast HELLOs for every fake
                 # identity -> duplicate-identity storm (detectable)
                 if n.attack == "sybil" and now >= self.acfg.start_s:
@@ -379,6 +407,7 @@ class World:
             "quarantined_wrong": self.quarantine_wrong,
             "detection_time_s": det_time,
             "n_attackers": len(self.attackers),
+            "alerts_verified": self.trust.n_alerts_verified,
             "dead_nodes": dead,
             "telemetry": rows,
         }

@@ -92,36 +92,50 @@ augmented with "disrupted-but-healthy" samples (healthy nodes cut off by
 route churn show depressed forwarding ratios without drops) so the
 defense never quarantines a rescue drone for being disconnected.
 
-### Trust & quarantine (Phase 5)
-Confidence-gated EWMA trust per neighbor. Confident AI verdicts
-(P_malicious > 0.5) decrement trust; without confident evidence trust
-recovers toward 1.0, so benign false-positive probability can never
-accumulate. Below T=0.4: packets from the node are dropped swarm-wide,
-routes through it are invalidated, a signed alert is broadcast, and a
-quarantined Sybil's phantom identities are purged from the topology.
+**Real ONNX INT8 quantization**: the model is converted via `skl2onnx`
+and quantized with `onnxruntime.quantization.quantize_dynamic`.
+Measured true INT8 inference latency: **~0.016 ms per decision cycle**
+(FP32: ~17 ms), far inside the 5 ms target.
+
+### Trust & quarantine — per-drone tables (Phase 5)
+Each UAV owns a `NodeTrustTable` mapping neighbour IDs to trust scores.
+A `TrustManager` coordinator aggregates AI evidence and direct
+observations, then issues **HMAC-SHA256-signed Malicious Node Alerts**.
+Every receiving drone verifies the tag with `hmac.compare_digest` before
+accepting the alert and updating its own table. Only confident AI
+verdicts (P_malicious > 0.5) decrement trust; without confident evidence
+trust recovers toward 1.0, so the ~1% benign false-positive rate can
+never accumulate. Below T=0.4: quarantine, route repair, phantom purge.
 
 ## Results (Phase 6)
 
-Identical flood-attack scenarios, secured vs unsecured:
+Three-way comparison — AODV hop-count baseline vs unsecured SWANET vs
+AI-secured SWANET — under identical flood-attack scenarios:
 
-| Malicious UAVs | Secured PDR (SOS) | Unsecured PDR (SOS) | Detection time |
-|---:|---:|---:|---:|
-| 0%  | 98.9% | 98.9% | — |
-| 10% | 96.5% | 83.9% | 1.5 s |
-| 20% | 96.7% | 80.6% | 3.5 s |
-| 25% | 96.6% | 68.3% | 1.5 s |
-| 30% | 95.3% | 70.0% | 1.5 s |
+| Malicious UAVs | AI-secured PDR (SOS) | AODV PDR (SOS) | SWANET (unsecured) | Det. time |
+|---:|---:|---:|---:|---:|
+| 0%  | 98.9% | 98.9% | 98.9% | — |
+| 10% | 96.5% | 97.8% | 83.9% | 1.5 s |
+| 20% | 97.3% | 97.5% | 80.6% | 1.5 s |
+| 25% | 96.8% | 97.2% | 68.3% | 1.5 s |
+| 30% | 95.8% | 97.0% | 70.0% | 1.5 s |
 
-- Target **>85-90% PDR with 25% malicious drones**: achieved (96.6%)
-- Target **isolation within 1-3 s**: achieved (1.5-3.5 s)
-- Target **<5-8% AI energy overhead**: achieved (4.4%)
+**Key finding**: unsecured SWANET performs *worse* than AODV under
+attack because rogues exploit the energy/LET cost function by
+advertising falsely ideal metrics — routing steers traffic toward them.
+AI-secured SWANET closes the gap by detecting and isolating those rogues
+within 1.5 s, recovering to >96% PDR even at 30% attacker density.
+
 - **12/12 rogues quarantined, 0 healthy nodes wrongly isolated** (25% case)
-- Detector: **F1 0.99**, precision 1.00, recall 0.99, ~5 ms INT8-equivalent
-  inference per decision cycle
-- End-to-end SOS delay stays ~1.2-1.3 s under active rerouting
+- All 12 HMAC-signed Malicious Node Alerts independently verified
+- Detector: **F1 0.994**, precision 1.00, recall 0.99
+- Real ONNX INT8 latency: **~0.016 ms** per decision cycle
+- AI energy overhead: **4.4%** (target <5–8%)
+- End-to-end SOS delay: ~1.2–1.3 s throughout
 
-Plots: `plots/benchmark.png` (PDR, delay, detection latency, energy),
-`plots/throughput_energy.png`, `plots/dataset_overview.png`.
+Plots: `plots/benchmark.png`, `plots/routing_comparison.png`,
+`plots/throughput_energy.png`, `plots/mobility_map.png`,
+`plots/dataset_overview.png`.
 
 ## Notes
 

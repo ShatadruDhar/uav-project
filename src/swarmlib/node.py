@@ -5,6 +5,7 @@ import numpy as np
 from dataclasses import dataclass
 
 from .config import ScenarioConfig, AttackConfig
+from .trust import NodeTrustTable
 
 
 def dist2d(a, b) -> float:
@@ -40,6 +41,7 @@ class Node:
         self.queue: list = []            # pending outbound packets
         self.pending: list = []          # DTN store-carry buffer (no route yet)
         self.neighbors: dict[int, NeighborEntry] = {}
+        self.trust_table = NodeTrustTable(1.0)   # per-drone neighbour trust
         self.is_ground = kind in ("victim", "iot")
         # spoofing state
         self.claimed_pos = self.pos.copy()
