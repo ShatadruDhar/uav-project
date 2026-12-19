@@ -41,11 +41,17 @@ class Node:
         self.queue: list = []            # pending outbound packets
         self.pending: list = []          # DTN store-carry buffer (no route yet)
         self.neighbors: dict[int, NeighborEntry] = {}
-        self.trust_table = NodeTrustTable(1.0)   # per-drone neighbour trust
-        self.kind = kind                  # scout | relay | victim | iot | gadget        # device classification (todo): survivor comms vs one-way gadget
+        self.trust_table = NodeTrustTable(1.0)
+        self.kind = kind   # scout | relay | victim | iot | gadget | fakebeacon
         self.device_class = None          # survivor | gadget | lure
         self.signal_profile: dict | None = None
-        self.is_ground = kind in ("victim", "iot", "gadget")
+        self.is_ground = kind in ("victim", "iot", "gadget", "fakebeacon")
+        # ground-signal trust score (todo §5): suspicion of this device
+        self.signal_suspicion: float = 0.0   # 0=clean, 1=fully suspicious
+        # scan consensus tracking (todo §3)
+        self.scan_votes: dict[str, int] = {}  # scout_id -> last_vote
+        # geo history for time-consistency check
+        self.geo_history: list[float] = []    # series of geo_repeat readings
         # spoofing state
         self.claimed_pos = self.pos.copy()
         self._spoof_timer = 0.0

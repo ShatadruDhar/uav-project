@@ -7,6 +7,7 @@
     python run.py campaign     # todo: multi-flight blocklist caching demo
     python run.py scalability  # todo: graph-theory + radius scalability analysis
     python run.py benchmark    # Phase 6: AODV vs SWANET vs Secured + plots
+    python run.py fake_beacons # todo §7: fake-beacon detection benchmark
     python run.py all          # full pipeline end-to-end
 """
 from __future__ import annotations
@@ -26,10 +27,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "src"))
 
 from swarmlib import ai_model
 from swarmlib.config import ScenarioConfig, AttackConfig, TrustConfig, AIConfig
-from swarmlib.evaluation import benchmark, run_experiment, ATTACK_FRACTIONS
+from swarmlib.evaluation import (benchmark, benchmark_fake_beacons,
+                                 run_experiment, ATTACK_FRACTIONS)
 from swarmlib.feature_plots import dataset_report, mobility_map
 from swarmlib.signals import (train_signal_classifier, SIGNAL_FEATURES,
-                               SIGNAL_LABEL)
+                               SIGNAL_LABEL, make_signal_profile, signal_row)
 from swarmlib.telemetry import to_dataframe
 from swarmlib.world import World
 
@@ -91,6 +93,25 @@ def _collect_rows(fractions, log):
     return rows
 
 
+def _generate_signal_dataset(n_per_class: int = 3000,
+                              seed: int = 7) -> pd.DataFrame:
+    """Balanced synthetic signal dataset with 3000 samples per class.
+
+    Uses overlapping _PROFILES + Gaussian noise so F1 is honest
+    (not inflated by perfectly separable synthetic data).
+    """
+    rng  = np.random.default_rng(seed)
+    rows = []
+    for label in ("survivor", "noise", "lure"):
+        key = {"noise": "gadget", "lure": "lure"}.get(label, "survivor")
+        for _ in range(n_per_class):
+            profile = make_signal_profile(key, rng)
+            rssi    = float(rng.uniform(-85, -40))
+            row     = signal_row(rssi, profile, label, -1, -1, 0.0, rng)
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+
 def phase_dataset(log, fractions=ATTACK_FRACTIONS):
     # ---- drone-behaviour telemetry ----
     rows = _collect_rows([f for f in fractions if f > 0], log)
@@ -100,19 +121,10 @@ def phase_dataset(log, fractions=ATTACK_FRACTIONS):
     print(table)
     log(f"telemetry dataset saved: {DATASET_PATH} ({len(df)} windows)")
 
-    # ---- signal classification dataset ----
-    # Collect signal_rows from one attack run (drainers emit lures)
-    s_sig = run_experiment(
-        copy.deepcopy(ScenarioConfig()),
-        AttackConfig(enabled=True, fraction=0.25),
-        TrustConfig(enabled=False), routing_mode="coupled", log=log)
-    sig_rows = s_sig.get("signal_rows", [])
-    if sig_rows:
-        sdf = pd.DataFrame(sig_rows)
-        sdf.to_csv(SIGNAL_PATH, index=False)
-        log(f"signal dataset saved: {SIGNAL_PATH} ({len(sdf)} rows)")
-    else:
-        log("no signal rows collected (no drainer attackers in range?)")
+    # ---- signal dataset: balanced synthetic (3000 per class) ----
+    sdf = _generate_signal_dataset()
+    sdf.to_csv(SIGNAL_PATH, index=False)
+    log(f"signal dataset saved: {SIGNAL_PATH} ({len(sdf)} rows, 3 classes x 3000)")
 
 
 def phase_train(log):
@@ -142,14 +154,16 @@ def phase_train(log):
                 f"FP32={report['latency_ms_fp32']:.3f} ms  |  {quant}\n")
     log(f"anomaly model saved: {MODEL_PATH}")
 
-    # ---- Signal classifier ----
+    # ---- signal classifier — use the balanced synthetic dataset ----
     if os.path.exists(SIGNAL_PATH):
         sdf = pd.read_csv(SIGNAL_PATH)
-        if len(sdf) >= 20 and SIGNAL_LABEL in sdf.columns:
+        if len(sdf) >= 100 and SIGNAL_LABEL in sdf.columns:
             sig_rep = train_signal_classifier(sdf, log=log)
             joblib.dump(sig_rep["model"], SIG_MOD_PATH)
             log(f"signal classifier saved: {SIG_MOD_PATH}  "
-                f"(macro-F1={sig_rep['f1']:.3f})")
+                f"(macro-F1={sig_rep['f1']:.3f}  "
+                f"precision={sig_rep['precision']:.3f}  "
+                f"recall={sig_rep['recall']:.3f})")
         else:
             log("signal dataset too small to train classifier")
     else:
@@ -159,42 +173,42 @@ def phase_train(log):
 
 
 def phase_campaign(log):
-    """Inter-flight blocklist caching (todo requirement).
-
-    Runs `cfg.n_flights` sequential sorties over the same flood zone.
-    Each flight inherits the blacklist and noise map from the previous
-    flight so subsequent drones skip re-scanning known bad / noise nodes
-    and dedicate the full window to rescue operations.
+    """Inter-flight blocklist caching — passes blocklist, noise_map,
+    AND blocked_signals to each subsequent sortie (todo §2).
     """
     base_cfg = copy.deepcopy(ScenarioConfig())
-    # Use the shorter campaign sim time so 4 flights complete quickly
     import dataclasses
     cfg  = dataclasses.replace(base_cfg, sim_time_s=base_cfg.campaign_sim_time_s)
-    acfg = AttackConfig(enabled=True, fraction=0.25)
+    acfg = AttackConfig(enabled=True, fraction=0.25, fake_beacon_count=15)
     tcfg = TrustConfig(enabled=True)
 
     bundle  = joblib.load(MODEL_PATH)
     mdl     = _build_inference_obj(bundle, log)
     sig_mdl = joblib.load(SIG_MOD_PATH) if os.path.exists(SIG_MOD_PATH) else None
 
-    blocklist: set[int] = set()
-    noise_map: set[int] = set()
+    blocklist:       set = set()
+    noise_map:       set = set()
+    blocked_signals: set = set()
     results = []
 
     for flight_no in range(1, cfg.n_flights + 1):
         log(f"\n--- Flight {flight_no}/{cfg.n_flights} "
-            f"(preseed: {len(blocklist)} blocked, {len(noise_map)} noise) ---")
+            f"(preseed: {len(blocklist)} blocked drones, "
+            f"{len(blocked_signals)} blocked signals) ---")
         w = World(copy.deepcopy(cfg), acfg, tcfg,
                   ai_model=mdl, signal_model=sig_mdl,
                   routing_mode="coupled",
                   preseed_blocklist=blocklist,
-                  preseed_noise=noise_map, log=lambda *a: None)
+                  preseed_noise=noise_map,
+                  preseed_blocked_signals=blocked_signals,
+                  log=lambda *a: None)
         s = w.run()
         log(f"  Flight {flight_no}: PDR_HIGH={s['pdr']['HIGH']:.3f}  "
-            f"new_quarantined={s['quarantined_correct']}  "
-            f"cached_hit={w.cached_quarantined}  "
-            f"noise_classified={s['noise_classified']}  "
-            f"scan_energy={s['scan_energy_j']:.1f}J")
+            f"new_q={s['quarantined_correct']}  "
+            f"cache_hit={w.cached_quarantined}  "
+            f"blocked_signals={s['blocked_signals_count']}  "
+            f"false_blocks={s['false_blocks']}  "
+            f"scan_wasted={s['scan_energy_wasted_j']:.1f}J")
         results.append({
             "flight":           flight_no,
             "pdr_high":         s["pdr"]["HIGH"],
@@ -202,13 +216,14 @@ def phase_campaign(log):
             "cached_hit":       w.cached_quarantined,
             "noise_classified": s["noise_classified"],
             "scan_energy_j":    s["scan_energy_j"],
+            "blocked_signals":  s["blocked_signals_count"],
         })
-        # Hand off to next sortie
-        blocklist = blocklist | s["blocklist"]
-        noise_map = noise_map | s["noise_map"]
+        blocklist       |= s["blocklist"]
+        noise_map       |= s["noise_map"]
+        blocked_signals |= s["blocked_signals"]
 
     _plot_campaign(results, PLOTS)
-    log("campaign done → plots/campaign.png")
+    log("campaign done -> plots/campaign.png")
     return results
 
 
@@ -255,10 +270,11 @@ def phase_scalability(log):
 
 
 def phase_benchmark(log):
-    bundle = joblib.load(MODEL_PATH)
-    mdl    = _build_inference_obj(bundle, log)
+    bundle  = joblib.load(MODEL_PATH)
+    mdl     = _build_inference_obj(bundle, log)
+    sig_mdl = joblib.load(SIG_MOD_PATH) if os.path.exists(SIG_MOD_PATH) else None
 
-    results = benchmark(copy.deepcopy(ScenarioConfig()), mdl,
+    results = benchmark(copy.deepcopy(ScenarioConfig()), mdl, sig_mdl,
                         out_dir=PLOTS, log=log)
 
     print("\n=== Phase 6 summary (25% attackers) ===")
@@ -266,12 +282,37 @@ def phase_benchmark(log):
         s = results[mode][0.25]
         print(f"{mode:8s}  PDR_HIGH={s['pdr']['HIGH']:.3f}  "
               f"delay={s['delay']['HIGH']:.2f}s  "
-              f"quarantined={s.get('quarantined_correct',0)}/"
-              f"{s.get('n_attackers',0)}  "
+              f"q={s.get('quarantined_correct',0)}/{s.get('n_attackers',0)}  "
               f"wrong={s.get('quarantined_wrong',0)}  "
               f"det={s.get('detection_time_s')}  "
               f"alerts={s.get('alerts_verified',0)}")
     print(f"AI energy overhead: {results['ai_energy_overhead_pct']:.2f}%")
+    return results
+
+
+def phase_fake_beacons(log):
+    """Fake-beacon detection benchmark (todo §7)."""
+    bundle  = joblib.load(MODEL_PATH)
+    mdl     = _build_inference_obj(bundle, log)
+    sig_mdl = joblib.load(SIG_MOD_PATH) if os.path.exists(SIG_MOD_PATH) else None
+
+    if sig_mdl is None:
+        log("ERROR: signal classifier not found — run train first")
+        return None
+
+    results = benchmark_fake_beacons(
+        copy.deepcopy(ScenarioConfig()), mdl, sig_mdl,
+        out_dir=PLOTS, log=log)
+
+    print("\n=== Fake-beacon benchmark summary ===")
+    for frac in [0.0, 0.05, 0.10, 0.20]:
+        wb = results["with_blocker"].get(frac, {})
+        nb = results["no_blocker"].get(frac, {})
+        print(f"fakes={frac:.0%}  "
+              f"PDR(with)={wb.get('pdr',{}).get('HIGH',0):.3f}  "
+              f"PDR(no)={nb.get('pdr',{}).get('HIGH',0):.3f}  "
+              f"false_blocks={wb.get('false_blocks',0)}  "
+              f"missed={wb.get('missed_lures',0)}")
     return results
 
 
@@ -373,6 +414,7 @@ def main():
         "campaign":    lambda: phase_campaign(print),
         "scalability": lambda: phase_scalability(print),
         "benchmark":   lambda: phase_benchmark(print),
+        "fake_beacons":lambda: phase_fake_beacons(print),
         "all": lambda: (
             phase_baseline(print),
             phase_map(print),
@@ -381,6 +423,7 @@ def main():
             phase_campaign(print),
             phase_scalability(print),
             phase_benchmark(print),
+            phase_fake_beacons(print),
         ),
     }
     fn = dispatch.get(cmd)

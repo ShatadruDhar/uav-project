@@ -1,38 +1,41 @@
-Complete Project Requirements & Sequential Phases
-System Modeling & Disaster Scenario
-
-Model a temporary swarm ad-hoc network operating over a 2 km radius in a flood-damaged zone.
-
-Account for both natural infrastructure damage and IT infrastructure damage.
-
-Routing Protocol Implementation & Performance Testing (SWANET / FANET + AODV)
-
-Couple AODV with the SWANET / FANET swarm architecture (do not leave them separate).
-
-Compare your coupled architecture against the existing baseline model via performance testing.
-
-Evaluate delay (current benchmarks noted: 1.12 on SWANET vs. 1.14 on AODV), node overlapping, graph theory behavior, and scalability when the 2 km radius expands or shrinks.
-
-Malicious Node Classification & Cyberattack Injection
-
-Build your threat model and generate a dataset simulating runtime cyberattacks and malicious nodes that attempt to distract drones, hijack communication, or drain battery.
-
-Classify nodes across two distinct categories:
-
-Electronic Gadgets: Internet-connected devices such as smart TVs (acting as computers rather than legacy antenna-based electrical devices).
-
-Communication Devices: Mobile phones, computers, Wi-Fi/radio sources, and active mobile towers.
-
-Differentiate live survivor detection signals (RF activity, active mobile towers, social media logs, and power-grid fluctuations) from one-way noise/distractions (like smart TVs) that waste drone energy.
-
-Lightweight Edge AI Model & Trust Scoring
-
-Train a lightweight Edge AI model on the generated dataset.
-
-Implement the real-time trust-scoring mechanism evaluating 12–13 criteria every 2 seconds to compute a trust score and flag malicious nodes.
-
-Closed-Loop Real-Time Blocking & Inter-Flight Caching
-
-Actively detect and block malicious nodes in real time during flight.
-
-Cache and share the blocklist with subsequent drone flights. (For example, on a 30-minute drone flight with 5 minutes outbound and 5 minutes return, passing the cached blocklist lets the next drone skip re-scanning and dedicate its full 20-minute working window to rescue operations.)
+TODO: block fake survivor signals (uav-project)
+Goal: detect and block fake survivor signals, including standalone fake ground radios, so scouts do not waste energy on them and real survivors are not missed.
+Files to touch: src/swarmlib/config.py, world.py, signals.py, node.py, telemetry.py, trust.py, evaluation.py, run.py, scripts/run_campaign.py
+1. Add a standalone fake ground beacon attacker
+• In config.py (AttackConfig) add a count or fraction of fake ground beacons, for example fake_beacon_count.
+• In world.py _build_topology, create ground nodes of kind “fakebeacon” at random positions in the disk. They are not owned by any drone.
+• Give them the “lure” signal profile via make_signal_profile. Add “fakebeacon” to node.py is_ground.
+• Make them emit lure-like SOS signals so _scan_signals can sense them.
+• Keep the existing drainer lures as they are.
+2. Add a blocked-signals list for ground devices
+• In world.py keep a set self.blocked_signals of device IDs.
+• In _scan_signals, when the classifier says lure or noise, add the device ID to blocked_signals and never scan it again.
+• Do not treat a blocked signal as a rescue target: skip it in the scouts’ search and target selection.
+• Share blocked_signals with all scouts in the swarm, not just the one that scanned it.
+• Return blocked_signals from run() and pass it to the next flight as a preseed, next to preseed_blocklist and preseed_noise. Update the campaign demo in scripts/run_campaign.py and run.py.
+3. Make the signal classifier harder to fool
+• In signals.py _PROFILES, make the classes overlap. Add a smarter fake profile that copies a survivor’s reply_ratio, duty_cycle and power_flag, with only small differences in burstiness and geo_repeat.
+• Add noise and drift to the features so F1 is not a perfect 1.00. Report honest numbers.
+• Add consensus: a signal is only blocked after at least 2 or 3 different scouts classify it as lure or noise.
+• Add a time-consistency check: a real survivor’s signal stays stable at the same location over several windows, while a fake one jumps around. Use geo_repeat across windows.
+• Add a cross-check against the other evidence: power_flag (power-grid fluctuation) and social_flag (social media logs) should agree with the RF signal.
+4. Protect real survivors from being wrongly blocked
+• Do not permanently mark a device as noise after one scan. Add an “uncertain” state when the classifier probability is low (use predict_proba).
+• Put uncertain signals in a recheck queue and scan them again with a different scout before blocking.
+• Allow a blocked signal to be un-blocked if later scans from several scouts say survivor.
+• Track and report: real survivors wrongly blocked (false blocks), fake signals missed, and scan energy wasted.
+5. Give ground signals a trust score
+• Keep a trust or suspicion score per ground signal ID, like the drone trust table. Raise it when it fails probe replies, is bursty or changes location.
+• Block when the score passes a threshold, and allow recovery if it behaves normally again.
+6. Fix the other issues found in the code review
+• world.py _run_ai_window: issue_alert(node_id, node_id, ...) signs the alert as reporter = target. Use a healthy neighbour drone as the reporter.
+• Quarantine is decided centrally by TrustManager. Either say so in the report, or let each drone decide from its own table and use majority agreement.
+• trust.py: the HMAC key is hard-coded. Move it to config and note it stands in for real key management.
+• Quarantine can be undone if trust goes above 0.4. Decide whether quarantine should be permanent for the flight.
+7. Evaluation and report
+• Add a new benchmark: fake ground beacons at 0, 5, 10 and 20 percent of ground devices, with and without the blocked-signals feature.
+• Plot: energy wasted on fakes, SOS delivery, time to rescue real survivors, false blocks.
+• Update README results and the plots folder with the new numbers.
+• State the limits honestly: simulated signals, engineered fingerprints, no real RF hardware.
+Order of work
+1 and 2 first, then run the benchmark. After that 4, then 3, then 5. Do 6 whenever. Finish with 7.

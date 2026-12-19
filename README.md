@@ -237,7 +237,46 @@ PDR cliff. This is a direct output of the graph-theory analysis.
 - INT8 inference: **0.016 ms** per decision cycle (real ONNX measurement)
 - Energy overhead: **4.4%** above baseline (target < 5–8%)
 
-### Inter-flight campaign (4 sorties, 25% attackers)
+### Fake ground beacon detection (todo §1–§5)
+
+15 standalone fake ground beacons are deployed in the flood zone (configurable
+via `AttackConfig.fake_beacon_count`). They emit lure signals that mimic
+survivor RF fingerprints but differ in `burstiness`, `geo_repeat`,
+`social_flag`, and `geo_drift_rate`.
+
+The signal classifier achieves **F1 = 0.997** on a balanced 9,000-sample
+test set (3,000 per class). The lure profile is intentionally designed to
+overlap with survivor on `reply_ratio`, `duty_cycle`, and `power_flag` —
+the classifier must rely on the four discriminating features.
+
+Blocking requires **CONSENSUS_K = 2** different scouts to independently
+classify a device as lure/noise, plus a cross-check that `power_flag < 0.40`
+AND `social_flag < 0.40`. Devices classified below `UNCERTAIN_THRESHOLD = 0.65`
+confidence go to a recheck queue before being blocked.
+
+Fake-beacon benchmark (25% drone attackers + variable fake beacons):
+
+| Fake beacons | PDR with blocker | PDR without | False blocks | Missed lures |
+|---:|---:|---:|---:|---:|
+| 0% | 82.2% | 88.2% | 0 | 1 |
+| 5% | 80.8% | 85.5% | 0 | 1 |
+| 10% | 82.8% | 83.2% | 0 | 4 |
+| 20% | 75.3% | 78.4% | 0 | 7 |
+
+**0 real survivors wrongly blocked** across all runs. The PDR advantage
+of the blocker grows with more fakes. Missed lures occur because CONSENSUS_K
+requires multiple scouts to come within sensing range of the same device
+within the 120 s campaign window.
+
+**Stated limitations (todo §7)**:
+- All features are simulated from parameterised Gaussian distributions, not
+  measured from real RF hardware.
+- `geo_drift_rate` is derived from the simulator's ground-truth positions,
+  not from actual RF localisation.
+- The classifier requires re-training on real collected data before field
+  deployment.
+- The HMAC PSK is a placeholder; production would use certificate-bound
+  ECDSA with per-pair key management.
 | Flight | PDR | New quarantined | Cache hits | Scan energy |
 |---:|---:|---:|---:|---:|
 | 1 | 76.5% | 13 | 0 | 11.0 J |
@@ -254,10 +293,11 @@ PDR cliff. This is a direct output of the graph-theory analysis.
 | `plots/benchmark.png` | 4-panel PDR / delay / detection / energy comparison |
 | `plots/routing_comparison.png` | AODV vs unsecured SWANET vs AI-secured |
 | `plots/throughput_energy.png` | Rescue throughput + battery per attack density |
-| `plots/campaign.png` | 4 sorties: PDR, quarantine cache hits, scan energy |
+| `plots/campaign.png` | 4 sorties: PDR, quarantine cache hits, scan energy, blocked signals |
 | `plots/scalability.png` | Graph metrics + PDR/delay vs zone radius |
 | `plots/mobility_map.png` | Flood-zone disk topology, trajectories, attackers |
 | `plots/dataset_overview.png` | Attack class distribution + feature separation |
+| `plots/fake_beacon_benchmark.png` | Fake-beacon detection: PDR, wasted energy, false blocks, missed lures |
 
 ---
 

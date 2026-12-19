@@ -29,6 +29,7 @@ class ScenarioConfig:
     n_victim_beacons: int = 40           # survivor communication devices
     n_iot_sensors: int = 20              # surviving water-level sensors
     n_noise_gadgets: int = 25            # one-way RF noise (smart TVs etc.)
+    fake_beacon_count: int = 15          # standalone fake ground beacons
 
     # ---- radio / link model ------------------------------------------
     tx_power_dbm: float = 20.0
@@ -63,14 +64,17 @@ class ScenarioConfig:
     trust_floor: float = 0.05            # cost penalty floor for bad trust
     route_ttl_s: float = 20.0
 
-    # ---- signal sensing & classification (todo: device classes) -------
-    sensing_range_m: float = 350.0        # RF-signal detection radius
-    scan_energy_j: float = 0.03           # energy to classify one unknown signal (once per window)
-    repeat_scan_cost_j: float = 0.01      # unclassified re-scan cost per window
-    lure_drain_w: float = 1.5              # detour power while chasing a lure
-    drainer_radius_m: float = 400.0        # battery-drain attack reach
-    drainer_drain_w: float = 1.5           # extra drain inflicted on neighbours
-    hijack_corrupt_prob: float = 0.5        # MITM telemetry tamper probability
+    # ---- signal sensing & classification -------
+    sensing_range_m: float = 350.0
+    scan_energy_j: float = 0.03
+    repeat_scan_cost_j: float = 0.01
+    recheck_scan_cost_j: float = 0.02    # cost per recheck scan
+    lure_drain_w: float = 1.5
+    drainer_radius_m: float = 400.0
+    drainer_drain_w: float = 1.5
+    hijack_corrupt_prob: float = 0.5
+    # HMAC key placeholder — in production use per-pair certificates
+    hmac_psk: bytes = b"swanet-flood-rescue-psk-2024"
 
     # ---- energy -------------------------------------------------------
     battery_j: float = 3000.0
@@ -100,9 +104,10 @@ class AttackConfig:
                     "drainer", "hijacker")
     grayhole_drop_prob: float = 0.5
     sybil_fake_ids: int = 3
-    spoof_jump_m: float = 150.0          # claimed-position jump magnitude
+    spoof_jump_m: float = 150.0
     spoof_jump_period_s: float = 5.0
     hijack_corrupt_prob: float = 0.5     # MITM telemetry tamper probability
+    fake_beacon_count: int = 0           # standalone fake ground beacons (todo §1)
 
 
 @dataclass(frozen=True)
@@ -118,12 +123,16 @@ class AIConfig:
 
 @dataclass(frozen=True)
 class TrustConfig:
-    """Phase 5: closed-loop trust scoring and quarantine."""
+    """Phase 5: closed-loop trust scoring, quarantine, HMAC alerts."""
+    # ---- trust config -----------------------------------------------
     enabled: bool = False
     t_init: float = 1.0
-    alpha: float = 0.92                  # T(t) = a*T(t-1) - b*P_mal
+    alpha: float = 0.92
     beta: float = 0.45
-    t_thresh: float = 0.4                # quarantine threshold
-    direct_evidence_beta: float = 0.02   # per observed malicious packet ratio
-    alert_sharing: bool = True           # signed alert propagation
-    signal_evidence_beta: float = 0.35   # weight of lure-signal verdicts
+    t_thresh: float = 0.4
+    t_perm_quaran: bool = True           # once quarantined, stays quarantined for the flight
+    direct_evidence_beta: float = 0.02
+    alert_sharing: bool = True
+    signal_evidence_beta: float = 0.35
+    # PSK pulled from ScenarioConfig at runtime; kept here as default fallback
+    hmac_psk: bytes = b"swanet-flood-rescue-psk-2024"
