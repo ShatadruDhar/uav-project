@@ -21,6 +21,8 @@ class Packet:
     src_kind: str = ""      # 'victim' | 'iot' | 'scout' for per-flow stats
     originated: bool = True # False once relayed by an intermediate node
     expires: float = 1e9    # TTL for DTN store-carry buffering
+    corrupted: bool = False # telemetry payload tampered in transit (MITM)
+    corrupt_by: int = -1     # hop that introduced the corruption (traceback)
 
 
 class TrafficGenerator:

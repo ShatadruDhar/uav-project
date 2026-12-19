@@ -1,12 +1,21 @@
-"""SWANET multi-metric on-demand routing (Phase 2) + plain AODV-hopcount
-baseline (Phase 6 comparison).
+"""Coupled AODV/SWANET routing (Phase 2) + plain AODV baseline (Phase 6).
 
-SWANET cost:
-    LinkCost = w1/ResidualEnergy + w2/LinkExpirationTime + w3*QueueDelay
-               + trust_penalty
+Coupled protocol ("coupled" / "swanet" mode):
+  * Discovery — AODV semantics: reactive, hop-limited RREQ flooding,
+    RREP along the reverse path, TTL route cache, local route repair on
+    link breakage, RERR signalling.  Control overhead is accounted per
+    discovery exactly like AODV.
+  * Path selection — SWANET multi-metric link costs blended with a mild
+    AODV hop preference:
 
-AODV baseline: cost = 1 (pure hop count), no energy/LET/trust awareness.
-Both share the same Dijkstra engine and RREQ/RREP accounting.
+        LinkCost = w1/Energy + w2/LET + w3*QueueDelay
+                   + hop_tiebreak + trust_penalty
+
+    so the swarm keeps AODV's short-path behaviour while preferring
+    energy-rich, stable, trusted relays.
+
+AODV baseline ("aodv" mode): LinkCost = 1 (pure hop count), identical
+discovery machinery — an apples-to-apples comparison.
 """
 from __future__ import annotations
 
@@ -16,11 +25,12 @@ from .node import Node, NeighborEntry
 
 
 class Router:
-    def __init__(self, cfg, mode: str = "swanet"):
+    def __init__(self, cfg, mode: str = "coupled"):
         """
         Parameters
         ----------
-        mode : "swanet" (default, multi-metric) | "aodv" (hop-count baseline)
+        mode : "coupled"/"swanet" (AODV discovery + swarm metrics)
+               | "aodv" (hop-count baseline)
         """
         self.cfg = cfg
         self.mode = mode
@@ -37,7 +47,8 @@ class Router:
         let = max(nb.let, c.link_min_let_s)
         cost = (c.w_energy / energy * 1000.0
                 + c.w_let / let
-                + c.w_queue * queue_delay)
+                + c.w_queue * queue_delay
+                + c.hop_tiebreak)          # AODV coupling: prefer fewer hops
         # SWANET trust-aware penalty: distrust multiplies cost so low-trust
         # nodes are avoided even before quarantine
         cost *= 1.0 + 4.0 * (1.0 - nb.trust)

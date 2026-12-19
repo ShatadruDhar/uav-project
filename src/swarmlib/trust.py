@@ -24,6 +24,86 @@ import time as _time
 
 from .config import TrustConfig
 
+# ---------------------------------------------------------------------------
+# 13-criterion trust scoring (todo: "12-13 criteria every 2 seconds")
+# ---------------------------------------------------------------------------
+# Each telemetry window produces one criterion vector per neighbour drone;
+# every criterion maps to a normalized penalty in [0, 1] and the weighted
+# sum yields a criterion score in [0, 1] (1 = fully trusted).  The AI
+# verdict then modulates the EWMA trust T_i per the spec formula.
+
+TRUST_CRITERIA = [
+    "pfr", "drop_rate", "rreq_rate", "ctrl_overhead", "hello_dup",
+    "rssi_mean", "snr_mean", "pos_consistency", "neighbor_count",
+    "queue_delay_mean", "nb_energy_slope", "integrity_flags", "lure_flags",
+]
+
+TRUST_WEIGHTS = {
+    "pfr":               0.18,
+    "drop_rate":         0.18,
+    "rreq_rate":         0.04,
+    "ctrl_overhead":      0.06,
+    "hello_dup":          0.10,
+    "rssi_mean":          0.02,
+    "snr_mean":           0.02,
+    "pos_consistency":    0.10,
+    "neighbor_count":     0.06,
+    "queue_delay_mean":   0.04,
+    "nb_energy_slope":    0.06,
+    "integrity_flags":    0.07,
+    "lure_flags":         0.07,
+}
+
+
+def _clip01(x: float) -> float:
+    return max(0.0, min(1.0, x))
+
+
+def criterion_penalty(name: str, row: dict) -> float:
+    """Map one raw telemetry value to a normalized suspicion penalty."""
+    v = row.get(name, 0.0) or 0.0
+    if name == "pfr":
+        return _clip01(1.0 - v)
+    if name == "drop_rate":
+        return _clip01(v)
+    if name == "rreq_rate":
+        return _clip01(v / 5.0)
+    if name == "ctrl_overhead":
+        return _clip01(v / 12.0)
+    if name == "hello_dup":
+        return _clip01(v / 12.0)
+    if name == "rssi_mean":
+        return _clip01((-70.0 - v) / 25.0) if v < -70 else 0.0
+    if name == "snr_mean":
+        return _clip01((20.0 - v) / 40.0)
+    if name == "pos_consistency":
+        return _clip01(v / 1.5)
+    if name == "neighbor_count":
+        return _clip01((v - 30.0) / 20.0)
+    if name == "queue_delay_mean":
+        return _clip01(v / 1.0)
+    if name == "nb_energy_slope":
+        # baseline neighbour drain ~ base power; excess implies drainer
+        return _clip01((v - 9.0) / 4.0)
+    if name == "integrity_flags":
+        return _clip01(v / 3.0)
+    if name == "lure_flags":
+        return _clip01(v / 3.0)
+    return 0.0
+
+
+def criteria_report(row: dict) -> dict:
+    """Explainable per-criterion contributions for one window."""
+    return {c: round(TRUST_WEIGHTS[c] * criterion_penalty(c, row), 4)
+            for c in TRUST_CRITERIA}
+
+
+def trust_score_from_criteria(row: dict) -> float:
+    """Weighted 13-criterion trust score in [0, 1]."""
+    penalty = sum(TRUST_WEIGHTS[c] * criterion_penalty(c, row)
+                  for c in TRUST_CRITERIA)
+    return _clip01(1.0 - penalty)
+
 # Shared pre-distributed key (in production, each UAV pair has an
 # individual PSK; here one swarm-level key is sufficient)
 _PSK = b"swanet-flood-rescue-psk-2024"
@@ -82,7 +162,8 @@ class TrustManager:
 
     # ------------------------------------------------------------------
     def update(self, node_id: int, p_mal: float, direct_evidence: float,
-               now: float, reporter_id: int | None = None) -> float:
+               now: float, reporter_id: int | None = None,
+               criteria_score: float | None = None) -> float:
         """Confidence-gated EWMA trust update.
 
         Parameters
@@ -91,8 +172,11 @@ class TrustManager:
         p_mal         : AI-inferred probability of malicious behaviour
         direct_evidence : observed drop_rate from telemetry window
         now           : simulation time
-        reporter_id   : the scout running its own trust table (for
-                        per-drone accounting); None → coordinator only
+        reporter_id   : the scout running its own trust table
+        criteria_score: 13-criterion weighted score for this window
+                        (used as the recovery ceiling when the AI has no
+                        confident verdict, so sustained suspicious
+                        criteria still erode trust slowly)
         """
         self._ensure_capacity(node_id)
         c = self.cfg
@@ -100,8 +184,8 @@ class TrustManager:
             t = c.alpha * self.T[node_id] - c.beta * p_mal
             t -= c.direct_evidence_beta * direct_evidence
         else:
-            # gradual recovery when no confident malicious evidence
-            t = min(c.t_init, c.alpha * self.T[node_id] + 0.05)
+            ceiling = criteria_score if criteria_score is not None else c.t_init
+            t = min(ceiling, c.alpha * self.T[node_id] + 0.05)
         self.T[node_id] = max(0.0, t)
 
         if (node_id not in self.blacklisted

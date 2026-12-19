@@ -31,7 +31,7 @@ ATTACK_FRACTIONS = [0.0, 0.10, 0.20, 0.25, 0.30]
 # ---------------------------------------------------------------------------
 
 def run_experiment(scfg, acfg, tcfg, ai_model=None,
-                   routing_mode: str = "swanet", log=print) -> dict:
+                   routing_mode: str = "coupled", log=print) -> dict:
     w = World(scfg, acfg, tcfg, ai_model=ai_model,
               routing_mode=routing_mode, log=log)
     return w.run()
@@ -51,8 +51,8 @@ def benchmark(scfg: ScenarioConfig, model, out_dir: str = "plots",
     for frac in ATTACK_FRACTIONS:
         atk = AttackConfig(enabled=frac > 0, fraction=frac)
         for mode_key, tcfg, mdl, rmode in (
-            ("secured", t_on,  model, "swanet"),
-            ("swanet",  t_off, None,  "swanet"),
+            ("secured", t_on,  model, "coupled"),
+            ("swanet",  t_off, None,  "coupled"),
             ("aodv",    t_off, None,  "aodv"),
         ):
             stats = run_experiment(copy.deepcopy(scfg), atk, tcfg,
@@ -198,4 +198,4 @@ def _plots(results: dict, out_dir: str):
     fig3.savefig(os.path.join(out_dir, "routing_comparison.png"), dpi=150)
     plt.close(fig3)
 
-    print(f"plots saved → {out_dir}/")
+    print(f"plots saved -> {out_dir}/")

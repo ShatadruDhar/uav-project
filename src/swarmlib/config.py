@@ -5,23 +5,30 @@ single source of truth (zero scattered magic numbers).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
 class ScenarioConfig:
     # ---- flood disaster zone (Phase 1) -------------------------------
-    area_km: float = 2.0                 # 2 km x 2 km disaster zone
+    zone_radius_km: float = 2.0            # 2 km RADIUS disaster zone
     sim_time_s: float = 300.0
     dt: float = 0.5                      # simulation step (s)
     window_s: float = 2.0                # telemetry/decision window (s)
     seed: int = 7
+    campaign_sim_time_s: float = 120.0   # shorter sim for multi-flight runs
+
+    @property
+    def area_km(self) -> float:
+        """Width of the bounding box used by mobility models / grids."""
+        return 2.0 * self.zone_radius_km
 
     # node populations
-    n_scouts: int = 48                   # low-altitude reconnaissance UAVs
+    n_scouts: int = 56                   # low-altitude reconnaissance UAVs
     n_relays: int = 8                    # high-altitude HAP relay UAVs
-    n_victim_beacons: int = 40           # static ground SOS beacons
+    n_victim_beacons: int = 40           # survivor communication devices
     n_iot_sensors: int = 20              # surviving water-level sensors
+    n_noise_gadgets: int = 25            # one-way RF noise (smart TVs etc.)
 
     # ---- radio / link model ------------------------------------------
     tx_power_dbm: float = 20.0
@@ -29,8 +36,8 @@ class ScenarioConfig:
     noise_floor_dbm: float = -95.0
     path_loss_exp: float = 2.5
     ref_distance_m: float = 10.0
-    scout_range_m: float = 450.0        # low-altitude mesh radio cap
-    relay_range_m: float = 1000.0       # high-altitude LOS relay cap
+    scout_range_m: float = 500.0        # low-altitude mesh radio cap
+    relay_range_m: float = 1400.0       # high-altitude LOS relay cap (covers 2km radius)
     max_pkt_per_step: int = 10          # per-node forwarding capacity
 
     # ---- mobility -----------------------------------------------------
@@ -42,8 +49,7 @@ class ScenarioConfig:
     pheromone_grid: int = 20             # 20x20 exploration grid
     pheromone_evap: float = 0.95
 
-    # ---- traffic profiles (Phase 1): per source kind --------------------
-    # (priority, pkt/s per source, size bytes)
+    # ---- traffic profiles (Phase 1): per source kind ------------------
     traffic_victim: tuple = (("HIGH", 0.12, 256), ("LOW", 0.08, 128))   # SOS + status
     traffic_iot: tuple = (("MED", 0.10, 512), ("LOW", 0.05, 128))       # water telemetry
     traffic_scout: tuple = (("MED", 0.15, 1024), ("LOW", 0.10, 128))     # video + battery
@@ -52,9 +58,19 @@ class ScenarioConfig:
     w_energy: float = 0.4                # w1 / residual energy
     w_let: float = 0.3                   # w2 / link expiration time
     w_queue: float = 0.3                  # w3 * queue delay
+    hop_tiebreak: float = 0.02            # AODV coupling: mild hop preference
     link_min_let_s: float = 10.0        # LET lower clamp for cost
     trust_floor: float = 0.05            # cost penalty floor for bad trust
     route_ttl_s: float = 20.0
+
+    # ---- signal sensing & classification (todo: device classes) -------
+    sensing_range_m: float = 350.0        # RF-signal detection radius
+    scan_energy_j: float = 0.03           # energy to classify one unknown signal (once per window)
+    repeat_scan_cost_j: float = 0.01      # unclassified re-scan cost per window
+    lure_drain_w: float = 1.5              # detour power while chasing a lure
+    drainer_radius_m: float = 400.0        # battery-drain attack reach
+    drainer_drain_w: float = 1.5           # extra drain inflicted on neighbours
+    hijack_corrupt_prob: float = 0.5        # MITM telemetry tamper probability
 
     # ---- energy -------------------------------------------------------
     battery_j: float = 3000.0
@@ -62,18 +78,31 @@ class ScenarioConfig:
     tx_drain_j_per_pkt: float = 0.02
     ai_drain_w: float = 0.35             # onboard edge-AI inference power
 
+    # ---- multi-flight campaign (todo: inter-flight caching) -----------
+    n_flights: int = 4                     # sequential sorties sharing caches
+
 
 @dataclass(frozen=True)
 class AttackConfig:
-    """Phase 3: rogue-UAV injection parameters."""
+    """Phase 3: rogue-UAV injection parameters.
+
+    Attack types cover the todo's threat model:
+      blackhole / grayhole — packet dropping (hijack rescue traffic)
+      sybil                — identity forgery
+      spoof                — GPS / trajectory manipulation
+      drainer              — battery-drain (control storms + lure detours)
+      hijacker             — MITM telemetry tampering (false coordinates)
+    """
     enabled: bool = False
     fraction: float = 0.0                # 0 / 0.10 / 0.20 / 0.25 / 0.30
     start_s: float = 50.0                 # attacks activate mid-mission
-    types: tuple = ("blackhole", "grayhole", "sybil", "spoof")
+    types: tuple = ("blackhole", "grayhole", "sybil", "spoof",
+                    "drainer", "hijacker")
     grayhole_drop_prob: float = 0.5
     sybil_fake_ids: int = 3
     spoof_jump_m: float = 150.0          # claimed-position jump magnitude
     spoof_jump_period_s: float = 5.0
+    hijack_corrupt_prob: float = 0.5     # MITM telemetry tamper probability
 
 
 @dataclass(frozen=True)
@@ -97,3 +126,4 @@ class TrustConfig:
     t_thresh: float = 0.4                # quarantine threshold
     direct_evidence_beta: float = 0.02   # per observed malicious packet ratio
     alert_sharing: bool = True           # signed alert propagation
+    signal_evidence_beta: float = 0.35   # weight of lure-signal verdicts

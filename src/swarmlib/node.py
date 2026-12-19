@@ -42,7 +42,10 @@ class Node:
         self.pending: list = []          # DTN store-carry buffer (no route yet)
         self.neighbors: dict[int, NeighborEntry] = {}
         self.trust_table = NodeTrustTable(1.0)   # per-drone neighbour trust
-        self.is_ground = kind in ("victim", "iot")
+        self.kind = kind                  # scout | relay | victim | iot | gadget        # device classification (todo): survivor comms vs one-way gadget
+        self.device_class = None          # survivor | gadget | lure
+        self.signal_profile: dict | None = None
+        self.is_ground = kind in ("victim", "iot", "gadget")
         # spoofing state
         self.claimed_pos = self.pos.copy()
         self._spoof_timer = 0.0
@@ -64,6 +67,10 @@ class Node:
         self.total_rx = 0
         self.total_fwd = 0
         self.total_dropped = 0
+        # extended evidence channels (drainer / hijacker / lure detection)
+        self.total_integrity = 0          # MITM-corrupted packets traced back here
+        self.total_lure = 0               # spoofed survivor lures traced back here
+        self.nb_energy_slope = 0.0        # neighbour battery drain rate (J/s)
 
     # ------------------------------------------------------------------
     def step_kinematics(self, dt: float):

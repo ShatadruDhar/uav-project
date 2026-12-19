@@ -53,9 +53,10 @@ def mobility_map(world, out_dir: str = "plots", n_steps: int = 300):
     area_m = world.cfg.area_km * 1000.0
 
     fig, ax = plt.subplots(figsize=(8, 8))
-    ax.set_xlim(0, area_m); ax.set_ylim(0, area_m)
+    r = world.cfg.zone_radius_km * 1000.0
+    ax.set_xlim(-r, r); ax.set_ylim(-r, r)
     ax.set_facecolor("#d0e8f0")
-    ax.set_title(f"Flood-Zone Topology — {area_m/1000:.0f} km × {area_m/1000:.0f} km "
+    ax.set_title(f"Flood-Zone Topology — {world.cfg.zone_radius_km:.0f} km radius "
                  f"disaster zone", fontsize=11)
     ax.set_xlabel("x (m)"); ax.set_ylabel("y (m)")
 
