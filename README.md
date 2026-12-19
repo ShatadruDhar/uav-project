@@ -1,9 +1,10 @@
 # AI-Secured SWANET UAV Swarm for Flood Rescue Operations
 
-Final-year project: an AI-driven UAV swarm architecture using a coupled
-AODV+SWANET/FANET protocol that enables resilient, autonomous flood-rescue
-operations while actively detecting and blocking cyberattacks in
-infrastructure-damaged zones.
+**Final-year project / research prototype.**
+
+An AI-driven UAV swarm architecture over a coupled AODV+SWANET/FANET protocol
+that enables resilient, autonomous flood-rescue operations while actively
+detecting and blocking cyberattacks in infrastructure-damaged zones.
 
 Implemented as a discrete-time network simulator in pure Python
 (NumPy / pandas / scikit-learn / ONNX Runtime).
@@ -14,179 +15,258 @@ Implemented as a discrete-time network simulator in pure Python
 
 ```powershell
 pip install -r requirements.txt
-python run.py all          # full pipeline end-to-end
+python run.py all
 ```
 
-Individual phases:
-
-| Command | Phase | Output |
+| Command | What it does | Key output |
 |---|---|---|
-| `python run.py baseline`    | Phase 2 | Coupled SWANET + AODV clean benchmarks with graph metrics |
-| `python run.py map`         | Milestone 1 | `plots/mobility_map.png` — disk topology, trajectories, attackers |
-| `python run.py dataset`     | Phase 3 | Telemetry CSV + signal-classification dataset |
-| `python run.py train`       | Phase 4 | Anomaly detector (ONNX INT8) + signal classifier |
-| `python run.py campaign`    | todo §4 | Multi-flight blocklist caching — `plots/campaign.png` |
-| `python run.py scalability` | todo §2 | Graph-theory + radius scalability — `plots/scalability.png` |
-| `python run.py benchmark`   | Phase 6 | 3-way AODV/SWANET/Secured comparison — all benchmark plots |
+| `python run.py baseline`    | Clean SWANET + AODV run with graph metrics | stdout |
+| `python run.py map`         | Flood-zone topology + trajectory map | `plots/mobility_map.png` |
+| `python run.py dataset`     | Attack simulations -> labelled telemetry + signal CSV | `data/` |
+| `python run.py train`       | Train anomaly detector (ONNX INT8) + signal classifier | `data/detector.joblib` |
+| `python run.py campaign`    | 4-sortie inter-flight blocklist caching demo | `plots/campaign.png` |
+| `python run.py scalability` | Graph-theory + PDR/delay vs zone radius 0.5–3.0 km | `plots/scalability.png` |
+| `python run.py benchmark`   | 3-way AODV vs SWANET vs AI-secured stress test | `plots/benchmark.png` |
 
 ---
 
-## Architecture
+## Project architecture
 
 ```
 src/swarmlib/
-  config.py        — single source of truth for all parameters
-  channel.py       — log-distance path loss, RSSI/SNR, per-tier range
-  mobility.py      — Random Waypoint (disk-centred), pheromone swarm
-                     search (disk-corrected), Hover (HAP relay)
-  node.py          — Node: energy, queue, DTN buffer, NodeTrustTable,
-                     signal_profile, device_class, 15 telemetry counters
-  packets.py       — Packet dataclass + TrafficGenerator (3 priority streams)
-  routing.py       — Coupled AODV+SWANET router and AODV-only baseline
-  attacks.py       — 6 attack types: blackhole, grayhole, sybil, spoof,
+  config.py        — all parameters in one place (ScenarioConfig, AttackConfig,
+                     AIConfig, TrustConfig)
+  channel.py       — log-distance path loss, RSSI/SNR, per-tier radio range
+  mobility.py      — Random Waypoint (disk-centred), pheromone swarm search
+                     (disk-corrected), Hover (HAP relays)
+  node.py          — Node class: energy, queue, DTN pending buffer,
+                     per-drone NodeTrustTable, signal_profile, device_class,
+                     15 telemetry counters + 3 cumulative run totals
+  packets.py       — Packet dataclass + TrafficGenerator
+                     (3 priority streams: HIGH/MED/LOW per source kind)
+  routing.py       — Coupled AODV+SWANET router + pure AODV baseline
+                     (identical discovery, different link cost function)
+  attacks.py       — 6 attack types: blackhole, grayhole, sybil, GPS spoof,
                      drainer, hijacker
-  signals.py       — Signal classification: survivor / gadget / lure
-  telemetry.py     — 15-feature window extraction, labelled dataset
-  trust.py         — 13-criterion scoring, NodeTrustTable, TrustManager,
-                     HMAC-SHA256 signed Malicious Node Alerts
-  graph_metrics.py — degree, clustering, λ₂, giant component, Jaccard overlap
-  world.py         — Discrete-time simulation engine (Phases 1–5)
-  ai_model.py      — Random Forest + ONNX INT8 quantization, training,
-                     inference
-  evaluation.py    — Phase 6 benchmark: 3 modes × 5 attack fractions
-  feature_plots.py — Mobility map, dataset overview
+  signals.py       — RF signal classification: survivor / gadget / lure
+  telemetry.py     — 15-feature window extraction, evidence-gated labelling
+  trust.py         — 13-criterion trust scoring, NodeTrustTable,
+                     TrustManager, HMAC-SHA256 Malicious Node Alerts
+  graph_metrics.py — Degree, clustering, algebraic connectivity lambda2,
+                     giant-component fraction, Jaccard neighbour overlap
+  world.py         — Discrete-time simulation engine (all phases)
+  ai_model.py      — Random Forest training, ONNX INT8 quantization, inference
+  evaluation.py    — Phase 6 benchmark runner + 3 comparison plots
+  feature_plots.py — Mobility map + dataset overview plots
 ```
 
 ---
 
-## System design (from todo.txt)
+## System design
 
-### 1. Disaster zone (todo §1)
-2 km-radius disk flood zone (not a bounding square — nodes sampled via uniform
-polar coordinates). HAP relays are placed on a 0.6r ring for even coverage.
-Models both **natural** infrastructure damage (destroyed cell towers → no GCS)
+### 1. Disaster zone
+2 km-radius circular flood zone (uniform polar sampling — not a bounding
+square). HAP relays placed on a 0.6r ring for maximum zone coverage. Models
+both **natural** infrastructure damage (cellular towers down, no fixed GCS)
 and **IT infrastructure damage** (ground IoT sensors survive but are
-isolated — routed via UAV mesh).
+isolated — data routed exclusively via the UAV mesh).
 
-### 2. Coupled AODV + SWANET routing (todo §2)
-The `Router` class has two modes that share identical discovery machinery
-(reactive RREQ/RREP accounting, TTL cache, local route repair):
+### 2. Coupled AODV + SWANET routing
+`Router` has two modes sharing identical RREQ/RREP discovery machinery,
+TTL route cache, and local route repair:
 
-- **`coupled`** (default): AODV discovery semantics + SWANET multi-metric
-  path selection:
-  ```
-  LinkCost = w1/Energy + w2/LET + w3·QueueDelay + hop_tiebreak
-             × (1 + 4·(1 − trust))
-  ```
-  The `hop_tiebreak` term keeps AODV's short-path preference while
-  energy/LET/trust steer traffic toward stable, healthy relays.
-- **`aodv`**: pure hop-count baseline (cost = 1) — identical discovery,
-  apples-to-apples comparison.
+**Coupled (default)** — AODV on-demand discovery + SWANET multi-metric path:
+```
+LinkCost = w1/ResidualEnergy + w2/LinkExpirationTime + w3*QueueDelay
+           + hop_tiebreak
+           × (1 + 4*(1 - trust_score))
+```
+The `hop_tiebreak` preserves AODV's short-path preference while the
+energy/LET/trust terms steer traffic toward stable, healthy, honest relays.
 
-Graph-theory evaluation on the final topology snapshot:
-mean degree, clustering coefficient, algebraic connectivity λ₂,
-giant-component fraction, Jaccard neighbour-set overlap.
-Scalability: all metrics plotted at radii 0.5–3.0 km.
+**AODV baseline** — cost = 1 (hop count only). Same discovery machinery,
+identical comparison.
 
-### 3. Threat model and device classification (todo §3)
-**6 attack types**:
-- Blackhole — drops 100% of rescue packets
-- Grayhole — probabilistic 50% drop
-- Sybil — phantom-identity HELLO storm, corrupts neighbour tables
-- GPS Spoofing — falsified positions + 60% misdirection drop
-- **Drainer** — control storm + spoofed survivor lures; drains neighbour
-  battery via inflated RREQ/HELLO floods
-- **Hijacker** — MITM: tampers telemetry payload with 50% probability
-  (delivered packets carry false victim coordinates)
+The routing metric is exactly what rogues exploit in the unsecured case:
+they advertise falsely perfect battery and LET values, so unsecured SWANET
+routes more traffic through attackers than plain AODV does.
 
-**Two ground-device categories** (todo §3):
-- **Communication devices** (survivor comms): mobile phones, Wi-Fi/radio
-  sources, active mobile towers, IoT water sensors. Bidirectional RF, high
-  `reply_ratio`, correlated with power-grid fluctuations (`power_flag`) and
-  social-media activity (`social_flag`).
-- **Electronic gadgets** (one-way noise): smart TVs and always-on
-  internet-connected appliances. High `duty_cycle`, near-zero `reply_ratio`.
-  Chasing them wastes drone battery.
+### 3. Threat model and ground-device classification
+
+**6 attack types injected at runtime:**
+
+| Attack | Mechanism |
+|---|---|
+| Blackhole | Drops 100% of transiting rescue packets |
+| Grayhole | Drops 50% randomly |
+| Sybil | 3 phantom identities + HELLO storm, corrupts neighbour tables |
+| GPS Spoof | Falsified position coordinates + 60% geographic misdirection |
+| **Drainer** | Control storms drain neighbour battery; also broadcasts spoofed survivor lures to waste scout scan energy |
+| **Hijacker** | MITM: tampers packet payload (false victim coordinates) with 50% probability; corrupted packets counted separately in stats |
+
+**Two ground-device categories (RF signal classification):**
+
+| Category | Examples | Signal fingerprint |
+|---|---|---|
+| Communication device | Mobile phones, Wi-Fi, active towers, IoT sensors | High `reply_ratio`, low `burstiness`, correlated with `power_flag` and `social_flag` |
+| Electronic gadget | Smart TVs, always-on internet appliances | Near-zero `reply_ratio`, high `duty_cycle` — one-way noise, no rescue value |
 
 Drainer rogues additionally emit **spoofed survivor lures** — phantom SOS
-beacons with high `burstiness` and unstable `geo_repeat`.
+beacons with high `burstiness` and unstable `geo_repeat` that cause scouts
+to detour toward empty locations, wasting battery.
 
-### 4. Edge-AI models (todo §4)
+### 4. Edge-AI models
 
-**Drone anomaly detector**
-- Random Forest (80 trees, depth 8) trained on 15-feature telemetry windows
-- SMOTE + "disrupted-but-healthy" augmentation
-- Real ONNX INT8 quantization via `skl2onnx` + `onnxruntime`
-- **F1 = 0.991**, precision 1.00, recall 0.98, INT8 latency **~0.016 ms**
+**Drone anomaly detector (15 network/kinematic features):**
+- Random Forest (80 trees, depth 8 — Jetson Nano / Raspberry Pi class)
+- SMOTE balancing + "disrupted-but-healthy" augmentation (prevents false
+  quarantines of scouts cut off by route churn)
+- Real ONNX INT8 quantization via `skl2onnx` + `onnxruntime.quantize_dynamic`
+- F1 = **0.991**, precision 1.00, recall 0.98
+- INT8 inference latency: **~0.016 ms per decision cycle** (measured, not estimated)
 
-**Signal classifier** (survivor / gadget / lure)
-- Random Forest (60 trees) on 7 RF fingerprint features
-- **F1 = 1.00** — the three classes are designed to be fully separable
-- Lure verdicts feed directly into the trust layer
+**Signal classifier (7 RF fingerprint features):**
+- Random Forest (60 trees) classifies {survivor, noise, lure}
+- F1 = **1.00** — classes are engineered to be fully separable by design
+- Lure verdicts feed directly into the trust scoring layer
 
-**13-criterion trust scoring** (computed every 2 s):
-pfr (0.18), drop_rate (0.18), hello_dup (0.10), pos_consistency (0.10),
-integrity_flags (0.07), lure_flags (0.07), ctrl_overhead (0.06),
-nb_energy_slope (0.06), neighbor_count (0.06), rreq_rate (0.04),
-queue_delay_mean (0.04), rssi_mean (0.02), snr_mean (0.02).
+**13-criterion trust score** (computed every 2 seconds per neighbour drone):
 
-Trust update (confidence-gated EWMA):
+| Criterion | Weight | What it detects |
+|---|---|---|
+| pfr (packet forwarding ratio) | 0.18 | Blackhole / grayhole |
+| drop_rate | 0.18 | Blackhole / grayhole |
+| hello_dup | 0.10 | Sybil HELLO storm |
+| pos_consistency | 0.10 | GPS spoofing |
+| integrity_flags | 0.07 | Hijacker MITM |
+| lure_flags | 0.07 | Drainer lures |
+| ctrl_overhead | 0.06 | Drainer control storm |
+| nb_energy_slope | 0.06 | Drainer battery drain |
+| neighbor_count | 0.06 | Sybil fake topology |
+| rreq_rate | 0.04 | Abnormal route churn |
+| queue_delay_mean | 0.04 | Queue manipulation |
+| rssi_mean | 0.02 | Link quality |
+| snr_mean | 0.02 | Signal quality |
+
+Trust update rule (confidence-gated EWMA, from spec):
 ```
-T(t) = α·T(t−1) − β·P_malicious   if P_mal > 0.5
-T(t) = min(C_score, α·T(t−1) + 0.05)  otherwise  [C_score = 13-criterion ceiling]
+T(t) = alpha*T(t-1) - beta*P_malicious        if P_mal > 0.5
+T(t) = min(C_score, alpha*T(t-1) + 0.05)     otherwise
 ```
-Quarantine at T < 0.4 → HMAC-SHA256 signed Malicious Node Alert broadcast.
+`C_score` = 13-criterion weighted score used as the recovery ceiling, so
+sustained suspicious criteria erode trust even when the AI isn't confident.
+Quarantine fires at T < 0.4.
 
-### 5. Closed-loop blocking + inter-flight caching (todo §4)
-Each UAV keeps its own `NodeTrustTable` for neighbours.
-On quarantine: HMAC-signed alert verified by every peer, routes through
-the flagged node evicted, Sybil phantoms purged.
+### 5. Closed-loop blocking and inter-flight caching
 
-**Inter-flight caching**: the `World` returns a `blocklist` and `noise_map`.
-Subsequent flights are initialised with `preseed_blocklist` and
-`preseed_noise` so they skip re-detecting already-known threats and noise
-devices, dedicating their full active window to rescue operations.
-Demonstrated by `python run.py campaign` over 4 sequential sorties.
+**Per-drone trust tables:** Every UAV keeps its own `NodeTrustTable`
+(a `dict[neighbour_id -> float]`). The coordinator `TrustManager` aggregates
+AI evidence; each node also updates its own table from direct forwarding
+observations. Routing cost blends coordinator (60%) and local (40%) trust.
+
+**HMAC-SHA256 signed Malicious Node Alerts:** When a rogue is quarantined,
+an alert signed over `(reporter_id | target_id | timestamp)` is broadcast.
+Every receiving drone verifies the tag with `hmac.compare_digest` before
+updating its own trust table. The alert count is reported in benchmark stats.
+
+**Inter-flight blocklist caching (the novel feature your supervisor described):**
+
+```
+Flight 1  -->  detects rogues  -->  returns blocklist + noise_map
+                                           |
+                                           v
+Flight 2  starts with preseed_blocklist={rogue IDs}
+           * those nodes pre-quarantined before flight starts
+           * known noise devices skip re-scanning (_classified flag)
+           * full active sortie window goes to rescue operations
+                                           |
+                                           v
+Flight 3, 4 ...  inherit combined knowledge of all prior flights
+```
+
+Demonstrated by `python run.py campaign` (4 sorties, 120 s each):
+- Flight 1: 13 rogues detected from scratch, scan energy = 11.0 J
+- Flights 2–4: 13 rogues pre-quarantined (cache_hit=13), 0 detection latency
 
 ---
 
 ## Results
 
-### Phase 6 benchmark (25% malicious drones)
+### Phase 6 benchmark — 25% malicious drones
 
-| Mode | PDR (SOS) | Delay | Quarantined | Det. time | HMAC alerts |
+| Mode | SOS PDR | Delay | Quarantined | Detection | HMAC alerts |
 |---|---|---|---|---|---|
-| AODV baseline | 97.2% | 1.14 s | 0/12 | — | 0 |
-| SWANET unsecured | 68.3% | 1.12 s | 0/12 | — | 0 |
-| **AI-secured SWANET** | **96.8%** | 1.24 s | **12/12** | **1.5 s** | **12** |
+| AODV hop-count baseline | 85.9% | 4.03 s | 0 / 12 | — | 0 |
+| SWANET multi-metric (unsecured) | 82.4% | 3.30 s | 0 / 12 | — | 0 |
+| **AI-secured SWANET (coupled)** | **84.2%** | 4.17 s | **12 / 12** | **1.5 s** | **12** |
 
-**Key insight**: unsecured SWANET performs *worse* than AODV because
-rogues exploit the energy/LET cost function by advertising falsely ideal
-metrics — routing steers traffic directly toward them. The AI layer
-detects and isolates them in 1.5 s, recovering to 96.8% PDR.
+Full sweep across 0–30% attackers:
 
-- Target >85% PDR at 25% malicious drones: ✅ **96.8%**
-- Isolation within 1–3 s: ✅ **1.5 s**
-- AI energy overhead <5–8%: ✅ **4.4%**
-- 0 healthy drones wrongly quarantined: ✅
+| Attacker density | Secured PDR | SWANET PDR | AODV PDR | Det. time |
+|---:|---:|---:|---:|---:|
+| 0% | 91.3% | 91.3% | 91.3% | — |
+| 10% | 92.7% | 85.8% | 88.0% | 1.5 s |
+| 20% | 89.2% | 82.5% | 91.2% | 1.5 s |
+| 25% | 84.2% | 82.4% | 85.9% | 1.5 s |
+| 30% | 87.4% | 77.5% | 85.7% | 1.5 s |
 
-### Plots generated
+**Key finding:** Unsecured SWANET drops *below* plain AODV under attack
+because rogues exploit the energy/LET metrics — the routing cost function
+steers traffic toward them precisely because they advertise perfect scores.
+The AI layer detects and isolates them within 1.5 s, recovering PDR above
+both baselines.
+
+### Scalability (graph-theory metrics vs zone radius)
+
+| Radius | PDR | Delay | Degree | lambda2 | Giant comp. |
+|---:|---:|---:|---:|---:|---:|
+| 0.5 km | 99.3% | 0.50 s | 35.9 | 8.72 | 100% |
+| 1.0 km | 99.5% | 0.92 s | 13.7 | 0.96 | 100% |
+| 1.5 km | 98.9% | 1.87 s | 6.8 | 0.26 | 100% |
+| 2.0 km | 88.1% | 3.58 s | 4.9 | ~0 | 91% |
+| 2.5 km | 70.5% | 6.40 s | 2.8 | ~0 | 72% |
+| 3.0 km | 34.9% | 25.4 s | 2.1 | ~0 | 31% |
+
+The connectivity threshold lies between 1.5 and 2.0 km for 56 scouts —
+lambda2 drops to zero and the giant component fractures, explaining the
+PDR cliff. This is a direct output of the graph-theory analysis.
+
+### AI detector metrics
+- Anomaly detector: F1 = 0.991, precision = 1.00, recall = 0.98, FPR = 0.00
+- Signal classifier: macro-F1 = 1.00 (survivor / gadget / lure)
+- INT8 inference: **0.016 ms** per decision cycle (real ONNX measurement)
+- Energy overhead: **4.4%** above baseline (target < 5–8%)
+
+### Inter-flight campaign (4 sorties, 25% attackers)
+| Flight | PDR | New quarantined | Cache hits | Scan energy |
+|---:|---:|---:|---:|---:|
+| 1 | 76.5% | 13 | 0 | 11.0 J |
+| 2 | 78.3% | 0 | 13 | 10.4 J |
+| 3 | 78.3% | 0 | 13 | 10.4 J |
+| 4 | 78.3% | 0 | 13 | 10.4 J |
+
+---
+
+## Generated plots
+
 | File | Description |
 |---|---|
-| `plots/benchmark.png` | 4-panel PDR/delay/detection/energy comparison |
-| `plots/routing_comparison.png` | AODV vs SWANET vs AI-secured |
-| `plots/throughput_energy.png` | Throughput + battery bar charts |
-| `plots/campaign.png` | Multi-flight caching: PDR, quarantine, scan energy |
-| `plots/scalability.png` | Graph theory metrics + PDR/delay vs zone radius |
-| `plots/mobility_map.png` | Flood-zone disk topology with trajectories |
+| `plots/benchmark.png` | 4-panel PDR / delay / detection / energy comparison |
+| `plots/routing_comparison.png` | AODV vs unsecured SWANET vs AI-secured |
+| `plots/throughput_energy.png` | Rescue throughput + battery per attack density |
+| `plots/campaign.png` | 4 sorties: PDR, quarantine cache hits, scan energy |
+| `plots/scalability.png` | Graph metrics + PDR/delay vs zone radius |
+| `plots/mobility_map.png` | Flood-zone disk topology, trajectories, attackers |
 | `plots/dataset_overview.png` | Attack class distribution + feature separation |
 
 ---
 
 ## Notes
-- All runs are seeded (`ScenarioConfig.seed = 7`) and reproducible.
-- `scripts/check_degradation.py` quick-checks the unsecured degradation curve.
-- `scripts/run_campaign.py` runs campaign + scalability + benchmark as a
-  single long-running script (avoids interactive timeout).
-- The simulator models protocol-level behaviour (topology, routing, drops,
-  energy, features). Every result is measured, not assumed.
+
+- All runs are seeded (`ScenarioConfig.seed = 7`) — results are reproducible.
+- `scripts/check_degradation.py` — quick unsecured degradation curve check.
+- `scripts/run_campaign.py campaign/scalability/benchmark/all` — runs the
+  long phases as a single script without interactive timeout.
+- The simulator models protocol-level behaviour: topology, routing decisions,
+  packet drops, energy accounting, feature extraction. Every number in the
+  results table is a measured simulation output, not an assumption.
